@@ -1,4 +1,4 @@
-import json, statistics as st
+import json, os, sys, statistics as st
 from collections import defaultdict
 
 EXPERIMENTS = [
@@ -16,7 +16,11 @@ EXPERIMENTS = [
     ("unseen1", "Unseen mixed2 page (new labels, circles, flipped layout), no prompt change"),
 ]
 
-rows = [json.loads(l) for l in open("logs/benchmark.jsonl", encoding="utf-8")]
+if not os.path.exists("logs/benchmark.jsonl"):
+    print("logs/benchmark.jsonl not found.")
+    sys.exit(1)
+with open("logs/benchmark.jsonl", encoding="utf-8") as f:
+    rows = [json.loads(l) for l in f if l.strip()]
 out = [
     "| Experiment | Tag | Model or mode | Tasks | Runs | Correct | Clean stop | Median s |",
     "|---|---|---|---|---|---|---|---|",
@@ -42,5 +46,6 @@ for tag, desc in EXPERIMENTS:
 
 text = "\n".join(out)
 print(text)
+os.makedirs("logs", exist_ok=True)
 with open("logs/results.md", "w", encoding="utf-8") as f:
     f.write(text)

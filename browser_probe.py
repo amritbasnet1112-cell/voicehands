@@ -46,6 +46,7 @@ def main():
         return
     lines = [f"{len(items)} elements"]
     lines += [f'{it["id"]} {it["role"]} | {it["name"]}' for it in items]
+    os.makedirs("logs", exist_ok=True)
     with open("logs/observe_edge.txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     print(len(items), "elements -> saved to logs/observe_edge.txt")

@@ -1,4 +1,4 @@
-import json, sys
+import json, os, sys
 from collections import defaultdict
 
 # Tags hidden from the default report, with the reason.
@@ -9,7 +9,11 @@ EXCLUDED = {
 }
 
 arg = sys.argv[1] if len(sys.argv) > 1 else None
-rows = [json.loads(l) for l in open("logs/benchmark.jsonl", encoding="utf-8")]
+if not os.path.exists("logs/benchmark.jsonl"):
+    print("logs/benchmark.jsonl not found.")
+    sys.exit(1)
+with open("logs/benchmark.jsonl", encoding="utf-8") as f:
+    rows = [json.loads(l) for l in f if l.strip()]
 for r in rows:
     r.setdefault("model", "qwen2.5:7b")
     r.setdefault("tag", "v0")
@@ -32,7 +36,7 @@ for (tag, m) in keys:
     rs = groups[(tag, m)]
     n = len(rs)
     ok = sum(r["success"] for r in rs)
-    fin = sum(r["finished"] for r in rs)
+    fin = sum(r.get("finished", False) for r in rs)
     avg = sum(r["seconds"] for r in rs) / n
     summary.append(f"{tag:<6}{m:<14}{n:<6}{f'{ok}/{n} ({100*ok/n:.0f}%)':<14}"
                    f"{f'{fin}/{n} ({100*fin/n:.0f}%)':<14}{avg:<8.0f}")
@@ -46,7 +50,7 @@ for task in sorted({r["task"] for r in rows}):
         rs = [r for r in groups[k] if r["task"] == task]
         if rs:
             ok = sum(r["success"] for r in rs)
-            fin = sum(r["finished"] for r in rs)
+            fin = sum(r.get("finished", False) for r in rs)
             cells.append(f"{ok}/{len(rs)} ok {fin}/{len(rs)} fin")
         else:
             cells.append("-")
@@ -54,7 +58,7 @@ for task in sorted({r["task"] for r in rows}):
 
 lines = list(summary)
 
-problems = [r for r in rows if not r["success"] or not r["finished"]]
+problems = [r for r in rows if not r["success"] or not r.get("finished", False)]
 if problems:
     lines.append("")
     lines.append("PROBLEM RUNS:")
@@ -70,6 +74,7 @@ if not arg:
     lines.append("Hidden tags: " + "; ".join(f"{t} ({why})" for t, why in EXCLUDED.items()))
 
 text = "\n".join(lines)
+os.makedirs("logs", exist_ok=True)
 with open("logs/report.txt", "w", encoding="utf-8") as f:
     f.write(text)
 

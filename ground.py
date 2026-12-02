@@ -29,11 +29,25 @@ def _active_ok(title_re):
         return False
     return re.match(title_re, t) is not None
 
-def _uia_match(win, desc, box):
+def _is_browser_title(title):
+    t = (title or "").rstrip()
+    return (any(b in t for b in ("Microsoft Edge", "Google Chrome", "Mozilla Firefox", "Brave"))
+            or t.endswith(("Edge", "Chrome", "Firefox", "Brave")))
+
+
+def _name_in_desc(name, desc_lower):
+    if len(name) < 2:
+        return False
+    if name.isascii():
+        return re.search(rf"(?<![a-z0-9]){re.escape(name.lower())}(?![a-z0-9])", desc_lower) is not None
+    return name.lower() in desc_lower
+
+
+def _uia_match(win, desc, box, top_frac=TOP_FRAC):
     """Clickable elements whose accessible name appears in the description.
     Returns (name, cx, cy, n) for the longest matching name; n = how many elements share it."""
     left, top, right, bottom = box
-    limit = top + TOP_FRAC * (bottom - top)
+    limit = top + top_frac * (bottom - top)
     d = desc.lower()
     found = []
     for el in win.descendants():
@@ -42,7 +56,7 @@ def _uia_match(win, desc, box):
                 continue
             info = el.element_info
             name = (info.name or "").strip()
-            if len(name) < 3 or name.lower() not in d:
+            if not _name_in_desc(name, d):
                 continue
             if str(info.control_type) not in CLICKABLE:
                 continue
@@ -54,9 +68,22 @@ def _uia_match(win, desc, box):
             continue
     if not found:
         return None
-    best = max(found, key=lambda f: len(f[0]))
-    n = sum(1 for f in found if f[0].lower() == best[0].lower())
-    return best[0], best[1], best[2], n
+    max_len = max(len(f[0]) for f in found)
+    top_hits = [f for f in found if len(f[0]) == max_len]
+    best = top_hits[0]
+    return best[0], best[1], best[2], len(top_hits)
+
+def _extract_box(obj):
+    if not isinstance(obj, dict):
+        return None
+    for key in ("bbox_2d", "box_2d", "bbox"):
+        val = obj.get(key)
+        if isinstance(val, (list, tuple)) and len(val) == 4:
+            try:
+                return [float(v) for v in val]
+            except Exception:
+                return None
+    return None
 
 def _vision_point(img, desc):
     goal = desc if desc.lower().startswith("click") else "Click " + desc
@@ -70,23 +97,39 @@ def _vision_point(img, desc):
                       messages=[{"role": "user", "content": prompt,
                                  "images": [buf.getvalue()]}])
     text = out["message"]["content"]
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip(), flags=re.IGNORECASE)
+    try:
+        parsed = json.loads(cleaned)
+        items = parsed if isinstance(parsed, list) else [parsed]
+        for item in items:
+            box = _extract_box(item)
+            if box is not None:
+                return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, text
+    except Exception:
+        pass
     for chunk in re.findall(r"\{[^{}]*\}", text):
         try:
-            box = [float(v) for v in json.loads(chunk).get("bbox_2d")]
+            box = _extract_box(json.loads(chunk))
         except Exception:
             continue
-        if len(box) == 4:
+        if box is not None:
             return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, text
     return None, None, text
 
 def click(title_re, desc):
     """Hybrid-safe click. Returns (ok, note)."""
     win = _window(title_re)
+    if hasattr(win, "is_minimized") and win.is_minimized():
+        win.restore()
     win.set_focus()
     time.sleep(0.8)
     box = _box(win)
+    left, top, right, bottom = box
+    if right <= left or bottom <= top:
+        return False, "window:not-visible"
 
-    hit = _uia_match(win, desc, box)
+    top_frac = TOP_FRAC if _is_browser_title(win.window_text()) else 0.0
+    hit = _uia_match(win, desc, box, top_frac=top_frac)
     note = ""
     if hit and hit[3] == 1:
         name, cx, cy, _ = hit
@@ -98,16 +141,20 @@ def click(title_re, desc):
     if hit:
         note = f"ambiguous:{hit[0]}x{hit[3]}->"
 
-    left, top, right, bottom = box
     shot = ImageGrab.grab(bbox=box).convert("RGB")
     w0, h0 = shot.size
+    if w0 <= 0 or h0 <= 0:
+        return False, note + "vision:empty-capture"
     H = max(28, round(h0 * IN_W / w0 / 28) * 28)
     img = shot.resize((IN_W, H), Image.LANCZOS)
-    x, y, raw = _vision_point(img, desc)
+    try:
+        x, y, raw = _vision_point(img, desc)
+    except Exception as e:
+        return False, note + f"vision:error:{e}"
     print("   vision answer:", raw.replace("\n", " ")[:160])
     if x is None:
         return False, note + "vision:no-answer"
-    if not (0 <= x <= IN_W and TOP_FRAC * H <= y <= H):
+    if not (0 <= x <= IN_W and top_frac * H <= y <= H):
         return False, note + f"vision:refused ({x:.0f},{y:.0f})"
     if not _active_ok(title_re):
         return False, note + "vision:wrong-window"

@@ -39,6 +39,24 @@ Example for the goal "Click the star icon" when no element in the list is named 
 Actions so far: []  -> {"action":"click_desc","id":0,"text":"the star icon","keys":[],"risky":false}
 Actions so far: [click_desc "the star icon"]  -> {"action":"done"}"""
 
+def _parse_action(raw):
+    """Parse a single action dict from model output, recovering from fenced/wrapped JSON."""
+    text = (raw or "").strip()
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start == -1 or end <= start:
+            raise ValueError(f"Planner returned invalid JSON: {text[:200]!r}")
+        obj = json.loads(text[start:end + 1])
+
+    if isinstance(obj, list) and obj and isinstance(obj[0], dict):
+        obj = obj[0]
+    if not isinstance(obj, dict):
+        raise ValueError(f"Planner returned non-object JSON: {text[:200]!r}")
+    return obj
+
+
 def plan(goal, items, history):
     done = [h for h in history if "error" not in h]
     if done:
@@ -57,4 +75,4 @@ def plan(goal, items, history):
                   {"role": "user", "content": msg}],
         options={"temperature": 0},
     )
-    return json.loads(out["message"]["content"])
+    return _parse_action(out["message"]["content"])

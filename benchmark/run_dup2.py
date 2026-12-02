@@ -108,6 +108,7 @@ if __name__ == "__main__":
     if rm.exists():
         print("A 'VH Dup' window is already open. Close it and run again.")
         sys.exit(1)
+    os.makedirs("logs", exist_ok=True)
     with open("logs/benchmark.jsonl", "a", encoding="utf-8") as out:
         for tid, goal, expect in v["tasks"]:
             for trial in range(trials):

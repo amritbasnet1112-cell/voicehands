@@ -82,4 +82,40 @@ How to read the table: `Tasks` is the number of distinct tasks, `Runs` is tasks 
 
 ## How to run
 
-Needs Windows 11 (the Notepad tests use its tabbed Notepad), Python 3.12, Microsoft Edge, [Ollama](https://ollama.com) and, for the voice part, a microphone. `requirements.txt` is pinned to the
+Needs Windows 11 (the Notepad tests use its tabbed Notepad), Python 3.12, Microsoft Edge, [Ollama](https://ollama.com) and, for the voice part, a microphone. `requirements.txt` is pinned to the package versions used to produce the benchmark results.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+ollama pull qwen2.5:7b
+ollama pull qwen2.5vl:7b
+```
+
+Run the voice agent (targets Notepad by default, or pass a window title regex; add `--loop` for continuous hands-free commands):
+
+```powershell
+python voice_main.py
+python voice_main.py ".*Edge"
+python voice_main.py --loop
+```
+
+Run the text-only planner directly:
+
+```powershell
+python main.py "Click the text area and type hello world" ".*- Notepad"
+```
+
+Run the unit tests (no microphone, GUI, or Ollama required):
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Reproduce the summary tables from logged runs or run benchmarks:
+
+```powershell
+python benchmark\report.py
+python benchmark\results_table.py
+```

@@ -71,6 +71,7 @@ if __name__ == "__main__":
     if exists():
         print("A 'VH Hard Page' window is already open. Close it and run again.")
         sys.exit(1)
+    os.makedirs("logs", exist_ok=True)
     with open("logs/benchmark.jsonl", "a", encoding="utf-8") as out:
         for task in TASKS:
             if only and task["id"] not in only:
@@ -84,6 +85,9 @@ if __name__ == "__main__":
                 t0 = time.time()
                 try:
                     finished = run(task["goal"], TARGET)
+                except pyautogui.FailSafeException:
+                    print("FAILSAFE: stopped by mouse in screen corner")
+                    raise
                 except Exception as e:
                     finished = False
                     print("ERROR:", e)

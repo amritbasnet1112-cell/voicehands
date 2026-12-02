@@ -1,6 +1,7 @@
 import sys, os, re, json, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import voice
 from voice import listen_with_lang
 
 PROMPTS = [
@@ -48,6 +49,7 @@ if __name__ == "__main__":
     print(f"VoiceHands ASR Benchmark (tag: {tag}) — 10 prompts (5 EN, 5 JA)")
     print("Read each prompt naturally after pressing Enter.\n")
 
+    os.makedirs("logs", exist_ok=True)
     with open("logs/asr_bench.jsonl", "a", encoding="utf-8") as out:
         for p in PROMPTS:
             print(f"\n[{p['id']} | {p['lang']}] Say: {p['ref']}")
@@ -60,7 +62,9 @@ if __name__ == "__main__":
                 "detected": det, "lang_ok": det == p["lang"],
                 "ref": p["ref"], "hyp": hyp,
                 "metric": "WER" if p["lang"] == "en" else "CER",
-                "error_rate": er, "seconds": secs,
+                "error_rate": er,
+                "seconds": secs,
+                "transcribe_seconds": round(voice.LAST_TRANSCRIBE_SECONDS, 1),
             }
             print(f"   -> det={det} | {rec['metric']}={er:.3f} | {secs}s")
             out.write(json.dumps(rec, ensure_ascii=False) + "\n")

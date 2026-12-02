@@ -72,6 +72,7 @@ def main():
     items = observe(max_items=400, title_re=TITLE_RE)
     lines = [f"{len(items)} elements the observer can use"]
     lines += [f'{it["id"]} {it["role"]} | {it["name"]}' for it in items]
+    os.makedirs("logs", exist_ok=True)
     with open("logs/observe_edge_hard.txt", "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 

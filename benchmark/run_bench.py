@@ -29,6 +29,7 @@ def find_notepad():
     return Desktop(backend="uia").window(title_re=r".*Notepad", found_index=0)
 
 def open_scratch():
+    os.makedirs(os.path.dirname(SCRATCH), exist_ok=True)
     with open(SCRATCH, "w", encoding="utf-8") as f:
         f.write("")
     subprocess.Popen(["notepad.exe", SCRATCH])
@@ -81,14 +82,18 @@ def log_len():
         return sum(1 for _ in f)
 
 def actions_since(start):
+    if not os.path.exists(RUN_LOG):
+        return []
     with open(RUN_LOG, encoding="utf-8") as f:
         lines = f.readlines()[start:]
     out = []
     for l in lines:
-        a = json.loads(l)["action"]
+        a = json.loads(l).get("action")
+        if not isinstance(a, dict):
+            continue
         detail = a.get("text") or a.get("keys") or a.get("id") or ""
         if isinstance(detail, list):
-            detail = "+".join(detail)
+            detail = "+".join(str(k) for k in detail)
         out.append(f"{a.get('action')}:{detail}")
     return out
 
@@ -97,6 +102,7 @@ if __name__ == "__main__":
     only = sys.argv[2:]
     print("Model:", MODEL, "| Tag:", TAG)
     open_scratch()
+    os.makedirs("logs", exist_ok=True)
     with open("logs/benchmark.jsonl", "a", encoding="utf-8") as out:
         for task in TASKS:
             if only and task["id"] not in only:
@@ -109,6 +115,9 @@ if __name__ == "__main__":
                 t0 = time.time()
                 try:
                     finished = run(task["goal"], TARGET)
+                except pyautogui.FailSafeException:
+                    print("FAILSAFE: stopped by mouse in screen corner")
+                    raise
                 except Exception as e:
                     finished = False
                     print("ERROR:", e)

@@ -58,8 +58,15 @@ def main():
     full = ImageGrab.grab().size
     left, top = max(r.left, 0), max(r.top, 0)
     right, bottom = min(r.right, sw), min(r.bottom, sh)
+    if right <= left or bottom <= top:
+        print("Page 2 window is not visible on screen.")
+        return
     shot = ImageGrab.grab(bbox=(left, top, right, bottom)).convert("RGB")
     w0, h0 = shot.size
+    if w0 <= 0 or h0 <= 0:
+        print("Empty screenshot capture.")
+        return
+    os.makedirs("logs", exist_ok=True)
     print(f"pyautogui screen: {sw}x{sh} | full screenshot: {full[0]}x{full[1]} | window crop: {w0}x{h0}")
 
     H = max(28, round(h0 * IN_W / w0 / 28) * 28)
