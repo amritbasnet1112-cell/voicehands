@@ -1,13 +1,36 @@
 # VoiceHands
 
-A local, bilingual (English / Japanese) voice-controlled Windows agent, plus a reproducible benchmark comparing
-three ways of grounding GUI clicks: the accessibility (UI Automation) tree, a vision model reading a screenshot,
-and a hybrid of the two-integrated into an end-to-end LLM planner loop with a spoken safety gate.
+[![CI](https://github.com/amritbasnet1112-cell/voicehands/actions/workflows/ci.yml/badge.svg)](https://github.com/amritbasnet1112-cell/voicehands/actions/workflows/ci.yml)
 
-Everything runs locally on one Windows laptop: `faster-whisper` (speech), Ollama (`qwen2.5:3b`, `qwen2.5:7b`, and
-`qwen2.5vl:7b`), and `pywinauto` / `pyautogui` (observe and act).
+A local, multilingual (English / Japanese, with optional Nepali) voice-controlled Windows agent, plus a reproducible benchmark comparing GUI click grounding strategies—accessibility (UI Automation) tree, screenshot vision bbox, Set-of-Mark (`som`), and ambiguity-aware hybrids—integrated into an end-to-end LLM planner loop with a spoken safety gate.
+
+Everything runs 100% locally on one Windows laptop: `faster-whisper` (speech), Ollama (`qwen2.5:3b`, `qwen2.5:7b`, and
+`qwen2.5vl:7b`), Windows SAPI5 TTS + floating HUD, and `pywinauto` / `pyautogui` (observe and act).
 
 For a concise, paper-style summary of the architecture, results, and failure taxonomy, see [REPORT.md](REPORT.md).
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Mic["Microphone / Push-to-Talk (F8)"] --> ASR["faster-whisper int8 CPU (Constrained Lang + Split Hints)"]
+    ASR --> Obs["Observe Window via pywinauto UIA + State-Change Diff"]
+    Obs --> Plan["LLM Planner via Ollama qwen2.5 (Compact History + Loop Guard)"]
+    Plan --> Done{"action == done?"}
+    Done -- "Yes" --> Stop["Clean Stop (HUD + TTS)"]
+    Done -- "No" --> Risk{"Risky Action? (LLM + Heuristic Guardrail)"}
+    Risk -- "Yes" --> Gate["Spoken Safety Gate (EN / JA / NE, Negation-First)"]
+    Gate -- "Cancelled" --> Cancel["Abort Safely"]
+    Gate -- "Approved (Refocus Window)" --> Exec
+    Risk -- "No" --> Exec{"Action Type"}
+    Exec -- "click / type / hotkey / press" --> Act["Direct UIA / Keyboard Act"]
+    Exec -- "click_desc" --> Ground["Ambiguity-Aware Grounding (hybrid-safe / hybrid-som)"]
+    Ground -- "Unique 1 UIA Match" --> UIAClick["Fast UIA Click (~2 s)"]
+    Ground -- "0 or >1 UIA Matches" --> VLM["Vision Fallback via qwen2.5vl:7b (BBox or Set-of-Mark)"]
+    Act --> Obs
+    UIAClick --> Obs
+    VLM --> Obs
+```
 
 ## Demo (sped up to skip local CPU inference wait)
 
@@ -93,18 +116,19 @@ ollama pull qwen2.5:7b
 ollama pull qwen2.5vl:7b
 ```
 
-Run the voice agent (targets Notepad by default, or pass a window title regex; add `--loop` for continuous hands-free commands):
+Run the voice agent (targets Notepad by default, or pass a window title regex; combine `--loop`, `--ptt` for hold-`F8` Push-to-Talk without leaving the active window, `--hud` for the click-through floating status pill, `--tts` for local SAPI5 spoken feedback, and `--langs en,ja,ne` for trilingual support):
 
 ```powershell
 python voice_main.py
-python voice_main.py ".*Edge"
-python voice_main.py --loop
+python voice_main.py ".*Edge" --loop --ptt --hud --tts
+python voice_main.py ".*Edge" --langs en,ja,ne --ptt --hud
 ```
 
-Run the text-only planner directly:
+Run the text-only planner directly (optionally switching grounding mode via `VH_GROUND_MODE=hybrid-safe|hybrid-som|som|vision|uia`):
 
 ```powershell
 python main.py "Click the text area and type hello world" ".*- Notepad"
+$env:VH_GROUND_MODE="hybrid-som"; python main.py "Click the coral circle" ".*Edge"
 ```
 
 Run the unit tests (no microphone, GUI, or Ollama required):
@@ -113,9 +137,13 @@ Run the unit tests (no microphone, GUI, or Ollama required):
 python -m unittest discover -s tests -v
 ```
 
-Reproduce the summary tables from logged runs or run benchmarks:
+Reproduce the summary tables from logged runs or run the extended benchmark suites (Set-of-Mark, dynamic multi-step web workflow, native Windows Calculator, and trilingual ASR):
 
 ```powershell
 python benchmark\report.py
 python benchmark\results_table.py
+python benchmark\run_som.py hybrid-som mixed
+python benchmark\run_workflow.py
+python benchmark\run_calc.py
+python benchmark\run_asr_trilingual.py
 ```

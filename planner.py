@@ -57,16 +57,54 @@ def _parse_action(raw):
     return obj
 
 
+def format_history_entry(h):
+    """Format a history dict into the concise notation used by SYSTEM few-shot examples."""
+    if not isinstance(h, dict):
+        return str(h)
+    if "error" in h:
+        return f"error: {h['error']}"
+    t = h.get("action", "")
+    if t == "click":
+        name = (h.get("name") or "").strip()
+        if name and name != "(text area)":
+            return f'click id {h.get("id")} "{name}"'
+        return f'click id {h.get("id")}'
+    if t == "click_desc":
+        return f'click_desc "{h.get("text", "")}"'
+    if t == "type":
+        return f'type "{h.get("text", "")}"'
+    if t in ("press", "hotkey"):
+        keys = "+".join(str(k) for k in (h.get("keys") or []))
+        return f"{t} {keys}".strip()
+    if t == "scroll":
+        return f'scroll {h.get("amount", -500)}'
+    return json.dumps(h, ensure_ascii=False)
+
+
+def format_history_list(history):
+    mode = os.environ.get("VH_HISTORY_FORMAT", "compact").lower()
+    recent = history[-6:]
+    if mode == "raw":
+        return json.dumps(recent, ensure_ascii=False)
+    if not recent:
+        return "[]"
+    return "[" + ", ".join(format_history_entry(h) for h in recent) + "]"
+
+
 def plan(goal, items, history):
-    done = [h for h in history if "error" not in h]
+    mode = os.environ.get("VH_HISTORY_FORMAT", "compact").lower()
+    done = [h for h in history if isinstance(h, dict) and "error" not in h]
     if done:
         last = done[-1]
-        hint = (f"Your last successful action was {json.dumps(last, ensure_ascii=False)}. "
+        last_str = (json.dumps(last, ensure_ascii=False)
+                    if mode == "raw" else format_history_entry(last))
+        state_note = f" UI update: {last['state_change']}." if last.get("state_change") else ""
+        hint = (f"Your last successful action was {last_str}.{state_note} "
                 "Do NOT repeat it. Choose the next step, or done if the goal is complete.")
     else:
         hint = "No actions taken yet. Choose the first step."
     msg = (f"Goal: {goal}\n"
-           f"Actions so far: {json.dumps(history[-6:], ensure_ascii=False)}\n"
+           f"Actions so far: {format_history_list(history)}\n"
            f"Hint: {hint}\n"
            f"Elements: {json.dumps(items, ensure_ascii=False)}")
     out = ollama.chat(

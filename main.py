@@ -75,18 +75,52 @@ def _focus_window(title_re):
     except Exception:
         pass
 
-def run(goal, title_re, max_steps=8, confirm_fn=None):
+def summarize_state_diff(prev_title, curr_title, prev_items, curr_items):
+    """Summarize observable UI state changes between two consecutive observations."""
+    notes = []
+    if prev_title and curr_title and prev_title != curr_title:
+        notes.append(f"window title changed to {curr_title!r}")
+    if prev_items is not None and curr_items is not None:
+        prev_names = {it.get("name", "") for it in prev_items if it.get("name")}
+        curr_names = [it.get("name", "") for it in curr_items if it.get("name")]
+        added = [n for n in curr_names if n not in prev_names]
+        if added:
+            preview = ", ".join(repr(n) for n in added[:3])
+            notes.append(f"new visible elements: {preview}")
+    return "; ".join(notes)
+
+
+def _notify(status_fn, state, detail=""):
+    if status_fn is not None:
+        try:
+            status_fn(state, detail)
+        except Exception:
+            pass
+
+
+def run(goal, title_re, max_steps=8, confirm_fn=None, status_fn=None):
     history = []
     recent = []
+    prev_title = None
+    prev_items = None
     os.makedirs("logs", exist_ok=True)
     with open("logs/run.jsonl", "a", encoding="utf-8") as log:
         for step in range(max_steps):
+            _notify(status_fn, "observing", f"Step {step + 1}: reading UI")
             items = observe(title_re=title_re)
+            curr_title = active_title()
+            if history and isinstance(history[-1], dict) and "error" not in history[-1]:
+                diff = summarize_state_diff(prev_title, curr_title, prev_items, items)
+                if diff:
+                    history[-1]["state_change"] = diff
+
+            _notify(status_fn, "planning", f"Step {step + 1}: {goal[:48]}")
             try:
                 a = plan(goal, items, history)
             except Exception as e:
                 print(step, "PLANNER ERROR:", e)
                 history.append({"error": f"planner failed: {e}"})
+                prev_title, prev_items = curr_title, items
                 continue
 
             print(step, a)
@@ -96,36 +130,44 @@ def run(goal, title_re, max_steps=8, confirm_fn=None):
 
             if not isinstance(a, dict) or not isinstance(a.get("action"), str):
                 history.append({"error": "planner returned invalid action"})
+                prev_title, prev_items = curr_title, items
                 continue
 
             if a.get("action") == "done":
                 print("DONE")
+                _notify(status_fn, "done", goal[:48])
                 return True
 
             key = _action_key(a)
             if key in recent:
                 print("LOOP DETECTED: repeated a recent action, stopping")
+                _notify(status_fn, "stopped", "Loop guard stopped repeat action")
                 return False
 
             if _is_risky_action(a, items):
                 if AUTO:
                     print("RISKY flagged (auto-approved in benchmark mode)")
                 else:
+                    _notify(status_fn, "confirm", f"Confirm risky {a.get('action')}?")
                     ok = confirm_fn(a) if confirm_fn else (input("RISKY action. Proceed? (y/n) ").lower() == "y")
                     if not ok:
                         print("Stopped by user")
+                        _notify(status_fn, "cancelled", "Cancelled by safety gate")
                         return False
                     _focus_window(title_re)
 
             if title_re and not re.match(title_re, active_title()):
                 print("WRONG WINDOW, skipping action:", active_title())
                 history.append({"error": "wrong window focused"})
+                prev_title, prev_items = curr_title, items
                 continue
 
             recent.append(key)
             recent = recent[-4:]
+            prev_title, prev_items = active_title() or curr_title, items
 
             try:
+                _notify(status_fn, "acting", f"{a.get('action')}: {a.get('text') or a.get('id') or ''}")
                 if a.get("action") == "click_desc":
                     ok, note = ground.click(title_re, a.get("text") or "")
                     print("   grounding:", note)
@@ -151,11 +193,13 @@ def run(goal, title_re, max_steps=8, confirm_fn=None):
                     history.append(entry)
             except pyautogui.FailSafeException:
                 print("FAILSAFE: stopped by mouse in screen corner")
+                _notify(status_fn, "stopped", "Mouse corner failsafe")
                 raise
             except Exception as e:
                 history.append({"error": str(e)})
 
     print("Step limit reached")
+    _notify(status_fn, "stopped", "Step limit reached")
     return False
 
 if __name__ == "__main__":

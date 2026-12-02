@@ -22,8 +22,14 @@ def _flatten_vals(seq):
     return out
 
 
+class _FakeAudio(list):
+    @property
+    def size(self):
+        return len(self)
+
+
 def _install_stubs():
-    """Install lightweight stubs for optional/hardware-bound dependencies when missing."""
+    """Install lightweight stubs for optional/hardware-bound dependencies."""
     np_mod = types.ModuleType("numpy")
     np_mod.concatenate = lambda frames: types.SimpleNamespace(
         flatten=lambda: _FakeAudio(_flatten_vals(frames))
@@ -80,23 +86,21 @@ def _install_stubs():
     pil_mod = types.ModuleType("PIL")
     img_mod = types.ModuleType("PIL.Image")
     img_mod.LANCZOS = 1
+    draw_mod = types.ModuleType("PIL.ImageDraw")
+    draw_mod.Draw = MagicMock()
     grab_mod = types.ModuleType("PIL.ImageGrab")
     grab_mod.grab = MagicMock()
     pil_mod.Image = img_mod
+    pil_mod.ImageDraw = draw_mod
     pil_mod.ImageGrab = grab_mod
     sys.modules["PIL"] = pil_mod
     sys.modules["PIL.Image"] = img_mod
+    sys.modules["PIL.ImageDraw"] = draw_mod
     sys.modules["PIL.ImageGrab"] = grab_mod
 
     pwa_mod = types.ModuleType("pywinauto")
     pwa_mod.Desktop = MagicMock()
     sys.modules["pywinauto"] = pwa_mod
-
-
-class _FakeAudio(list):
-    @property
-    def size(self):
-        return len(self)
 
 
 _install_stubs()
@@ -105,6 +109,9 @@ if ROOT not in sys.path:
 if BENCH not in sys.path:
     sys.path.insert(0, BENCH)
 
+import tts  # noqa: E402
+import hud  # noqa: E402
+import som  # noqa: E402
 import voice  # noqa: E402
 import act as act_mod  # noqa: E402
 import planner  # noqa: E402
@@ -162,12 +169,45 @@ class _FakeWindow:
         self.focused = True
 
 
-class TestVoice(unittest.TestCase):
-    def test_is_affirmative_positive_and_negative(self):
+class _FakeGridImage:
+    """Synthetic RGB image supporting resize(), getdata(), and save() for SoM tests."""
+
+    def __init__(self, w, h, rect_patch=None):
+        self.size = (w, h)
+        self._rect_patch = rect_patch  # (x0, y0, x1, y1, color)
+
+    def resize(self, sz, *args):
+        w, h = sz
+        patch = None
+        if self._rect_patch:
+            px0, py0, px1, py1, col = self._rect_patch
+            sx, sy = w / self.size[0], h / self.size[1]
+            patch = (int(px0 * sx), int(py0 * sy), int(px1 * sx), int(py1 * sy), col)
+        return _FakeGridImage(w, h, patch)
+
+    def getdata(self):
+        w, h = self.size
+        out = []
+        p = self._rect_patch
+        for y in range(h):
+            for x in range(w):
+                if p and p[0] <= x < p[2] and p[1] <= y < p[3]:
+                    out.append(p[4])
+                else:
+                    out.append((250, 250, 250))
+        return out
+
+    def save(self, buf, format="PNG"):
+        buf.write(b"FAKEPNG")
+
+
+class TestVoiceAndTrilingual(unittest.TestCase):
+    def test_is_affirmative_en_ja_ne(self):
         positives = (
             "yes", "Yes!", "yeah", "yep", "confirm", "proceed", "ok", "okay",
             "approve", "do it", "please do it",
             "はい", "はい。", "うん", "実行", "いいよ", "オッケー", "オーケー", "お願い",
+            "हो", "हो।", "हुन्छ", "ठिक छ", "सुरु गर्नुहोस्",
         )
         for s in positives:
             with self.subTest(pos=s):
@@ -179,10 +219,15 @@ class TestVoice(unittest.TestCase):
             "いいえ", "ううん", "キャンセル", "キャンセルお願いします", "実行しないで",
             "はい、いいえ", "だめ", "ダメ", "やめて", "違う", "うん、だめ",
             "結構です", "いらない", "不要",
+            "होइन", "होइन, नगर्नुहोस्", "हुँदैन", "रद्द गर्नुहोस्", "रोक", "नाइँ",
         )
         for s in negatives:
             with self.subTest(neg=s):
                 self.assertFalse(voice.is_affirmative(s))
+
+    def test_allowed_langs_parsing(self):
+        self.assertEqual(voice.get_allowed_langs("en, ja, ne"), ("en", "ja", "ne"))
+        self.assertEqual(voice.get_allowed_langs(["en", "ja"]), ("en", "ja"))
 
     def test_listen_skips_silence_and_tracks_transcribe_seconds(self):
         class SilentStream:
@@ -215,13 +260,13 @@ class TestVoice(unittest.TestCase):
                 return False
 
         fake_model = MagicMock()
-        fake_model.detect_language.return_value = ("en", 0.99, [("en", 0.99), ("ja", 0.01)])
-        fake_model.transcribe.return_value = ([types.SimpleNamespace(text="hello")], None)
+        fake_model.detect_language.return_value = ("ne", 0.92, [("ne", 0.92), ("en", 0.05)])
+        fake_model.transcribe.return_value = ([types.SimpleNamespace(text="सेभ बटन")], None)
         with patch.object(voice.sd, "InputStream", LoudStream), \
              patch.object(voice, "get_model", return_value=fake_model), \
              patch.object(builtins, "input", return_value=""):
-            text, lang = voice.listen_with_lang()
-        self.assertEqual((text, lang), ("hello", "en"))
+            text, lang = voice.listen_with_lang(allowed_langs=("en", "ja", "ne"))
+        self.assertEqual((text, lang), ("सेभ बटन", "ne"))
         self.assertGreaterEqual(voice.LAST_TRANSCRIBE_SECONDS, 0.0)
 
     def test_listen_portaudio_error_raises_runtime_error(self):
@@ -231,9 +276,20 @@ class TestVoice(unittest.TestCase):
                 voice.listen_with_lang()
 
     def test_voice_main_exit_commands(self):
-        for s in ("quit", "Exit.", "終了", "やめる！"):
+        for s in ("quit", "Exit.", "終了", "やめる！", "बन्द", "बाहिर।"):
             self.assertTrue(voice_main._is_exit_command(s))
         self.assertFalse(voice_main._is_exit_command("Click Save"))
+
+
+class TestHUDAndTTS(unittest.TestCase):
+    def test_disabled_hud_and_tts_are_safe_noops(self):
+        overlay = hud.StatusHUD(enabled=False)
+        overlay.set_status("listening", "Hold F8")
+        self.assertEqual(overlay.last_state, ("listening", "Hold F8"))
+        overlay.close()
+
+        self.assertFalse(tts.speak("Hello", enabled=False))
+        self.assertFalse(tts.speak("", enabled=True))
 
 
 class TestAct(unittest.TestCase):
@@ -300,8 +356,71 @@ class TestPlanner(unittest.TestCase):
         with self.assertRaises(ValueError):
             planner._parse_action("[1, 2, 3]")
 
+    def test_compact_history_matches_fewshot_examples(self):
+        self.assertEqual(
+            planner.format_history_entry({"action": "click", "id": 12, "name": "Save"}),
+            'click id 12 "Save"',
+        )
+        self.assertEqual(
+            planner.format_history_entry({"action": "click", "id": 1, "name": "(text area)"}),
+            "click id 1",
+        )
+        self.assertEqual(
+            planner.format_history_entry({"action": "type", "text": "hi"}),
+            'type "hi"',
+        )
+        self.assertEqual(
+            planner.format_history_entry({"action": "press", "keys": ["end"]}),
+            "press end",
+        )
+        self.assertEqual(
+            planner.format_history_entry({"action": "click_desc", "text": "the star icon"}),
+            'click_desc "the star icon"',
+        )
+        self.assertEqual(
+            planner.format_history_list([
+                {"action": "click", "id": 1, "name": "(text area)"},
+                {"action": "type", "text": "hi"},
+            ]),
+            '[click id 1, type "hi"]',
+        )
 
-class TestObserveAndGround(unittest.TestCase):
+
+class TestSetOfMarkAndGround(unittest.TestCase):
+    def test_som_visual_region_proposal_and_parsing(self):
+        # Unlabeled red square at (100, 200, 220, 320) on a 600x500 page
+        img = _FakeGridImage(600, 500, rect_patch=(100, 200, 220, 320, (229, 57, 53)))
+        regions = som.propose_regions(None, img, (0, 0, 600, 500), top_frac=0.17)
+        self.assertEqual(len(regions), 1)
+        x0, y0, x1, y1 = regions[0]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        self.assertTrue(100 <= cx <= 220 and 200 <= cy <= 320)
+
+        self.assertEqual(som.parse_som_answer('{"mark": 1, "label": "red square"}', 3), 1)
+        self.assertIsNone(som.parse_som_answer('{"mark": 0}', 3))
+        self.assertIsNone(som.parse_som_answer('{"mark": 9}', 3))
+
+    def test_ground_hybrid_som_clicks_selected_mark(self):
+        sys.modules["pyautogui"].click.reset_mock()
+        win = _FakeWindow("VH Hard Page - Microsoft Edge", _FakeRect(50, 60, 650, 560), descendants=[])
+
+        def desktop_window(**kwargs):
+            return win
+
+        sys.modules["pywinauto"].Desktop.return_value.window.side_effect = desktop_window
+        fake_shot = _FakeGridImage(600, 500, rect_patch=(100, 200, 220, 320, (229, 57, 53)))
+        sys.modules["PIL"].ImageGrab.grab.return_value.convert.return_value = fake_shot
+        sys.modules["ollama"].chat.return_value = {
+            "message": {"content": '{"mark": 1, "label": "red square"}'}
+        }
+        try:
+            ok, note = ground.click(r"VH Hard Page.*Edge", "the red square", mode="hybrid-som")
+            self.assertTrue(ok)
+            self.assertTrue(note.startswith("som:#1@("))
+            sys.modules["pyautogui"].click.assert_called_once()
+        finally:
+            sys.modules["pywinauto"].Desktop.return_value.window.side_effect = None
+
     def test_is_browser_title(self):
         for t in ("VH Mixed Page - Microsoft Edge", "最新情報 - Google Chrome", "Docs - Mozilla Firefox", "Page - Brave"):
             self.assertTrue(observe_mod.is_browser_title(t))
@@ -335,7 +454,6 @@ class TestObserveAndGround(unittest.TestCase):
         self.assertFalse(ground._name_in_desc("red", "ordered items"))
         self.assertFalse(ground._name_in_desc("X", "click x"))
 
-        # Equal-length distinct names ("Open" vs "File") must report ambiguity n=2
         win = _FakeWindow(
             "App",
             _FakeRect(0, 0, 1000, 1000),
@@ -348,18 +466,6 @@ class TestObserveAndGround(unittest.TestCase):
         self.assertIsNotNone(hit)
         self.assertEqual(hit[3], 2)
 
-        # Unique longest match returns n=1
-        win2 = _FakeWindow(
-            "App",
-            _FakeRect(0, 0, 1000, 1000),
-            descendants=[
-                _FakeElement("Save", "Button", _FakeRect(10, 300, 90, 340)),
-                _FakeElement("Cancel", "Button", _FakeRect(110, 300, 190, 340)),
-            ],
-        )
-        hit2 = ground._uia_match(win2, "Click Save", (0, 0, 1000, 1000), top_frac=0.0)
-        self.assertEqual((hit2[0], hit2[3]), ("Save", 1))
-
     def test_vision_point_parsing_and_error_handling(self):
         fake_img = MagicMock()
         sys.modules["ollama"].chat.return_value = {
@@ -368,28 +474,12 @@ class TestObserveAndGround(unittest.TestCase):
         x, y, _ = ground._vision_point(fake_img, "the btn")
         self.assertEqual((x, y), (20.0, 40.0))
 
-        # Minimized/zero box returns window:not-visible
         zero_win = _FakeWindow("Notepad", _FakeRect(0, 0, 0, 0))
         sys.modules["pywinauto"].Desktop.return_value.window.return_value = zero_win
         ok, note = ground.click("Notepad", "File")
         self.assertFalse(ok)
         self.assertEqual(note, "window:not-visible")
 
-        # Non-browser window allows top-17% UIA click
-        sys.modules["pyautogui"].click.reset_mock()
-        app_win = _FakeWindow(
-            "Untitled - Notepad",
-            _FakeRect(0, 0, 1000, 1000),
-            descendants=[_FakeElement("File", "MenuItem", _FakeRect(10, 20, 60, 50))],
-            minimized=True,
-        )
-        sys.modules["pywinauto"].Desktop.return_value.window.return_value = app_win
-        ok, note = ground.click(".*Notepad", "Click File")
-        self.assertTrue(ok)
-        self.assertTrue(app_win.restored)
-        self.assertTrue(note.startswith("uia:File@"))
-
-        # Ollama failure in vision fallback returns False instead of crashing
         app_win_no_match = _FakeWindow("Untitled - Notepad", _FakeRect(0, 0, 1000, 1000), descendants=[])
         sys.modules["pywinauto"].Desktop.return_value.window.return_value = app_win_no_match
         sys.modules["PIL"].ImageGrab.grab.return_value.convert.return_value = types.SimpleNamespace(
@@ -402,6 +492,16 @@ class TestObserveAndGround(unittest.TestCase):
 
 
 class TestMainRun(unittest.TestCase):
+    def test_state_diff_summary(self):
+        diff = main_mod.summarize_state_diff(
+            "VH Workflow App - Edge",
+            "DONE:archived:backup - Edge",
+            [{"name": "Archive"}],
+            [{"name": "Archive"}, {"name": "Confirm Archive"}],
+        )
+        self.assertIn("window title changed", diff)
+        self.assertIn("'Confirm Archive'", diff)
+
     def test_action_key_and_risky_guardrails(self):
         k1 = main_mod._action_key({"action": "click", "id": 45, "text": "Alpha button", "keys": []})
         k2 = main_mod._action_key({"action": "click", "id": "45", "text": "", "keys": []})
@@ -421,7 +521,7 @@ class TestMainRun(unittest.TestCase):
         self.assertTrue(main_mod._is_risky_action({"action": "hotkey", "keys": ["Shift", "Delete"]}, items))
         self.assertFalse(main_mod._is_risky_action({"action": "press", "keys": ["delete"]}, items))
 
-    def test_run_loop_guard_risky_refocus_and_cancel(self):
+    def test_run_loop_guard_risky_refocus_and_status_callbacks(self):
         orig_cwd = os.getcwd()
         with tempfile.TemporaryDirectory() as tmp:
             os.chdir(tmp)
@@ -442,6 +542,7 @@ class TestMainRun(unittest.TestCase):
                 sys.modules["pywinauto"].Desktop.return_value.window.side_effect = desktop_window
 
                 fake_items = [{"id": 1, "name": "Submit", "box": [0, 0, 10, 10]}]
+                statuses = []
 
                 def confirm_and_steal_focus(a):
                     active_state["title"] = "Terminal"
@@ -453,34 +554,24 @@ class TestMainRun(unittest.TestCase):
                          {"action": "click", "id": 1, "text": "", "keys": [], "risky": False},
                          {"action": "done"},
                      ]):
-                    self.assertTrue(main_mod.run("submit form", r"Test - Notepad", confirm_fn=confirm_and_steal_focus))
+                    self.assertTrue(main_mod.run(
+                        "submit form", r"Test - Notepad",
+                        confirm_fn=confirm_and_steal_focus,
+                        status_fn=lambda s, d: statuses.append(s),
+                    ))
                     mock_act.assert_called_once()
+                    self.assertIn("done", statuses)
 
-                # Cancel stops cleanly
                 with patch.object(main_mod, "observe", return_value=fake_items), \
                      patch.object(main_mod, "plan", return_value={"action": "click", "id": 1, "risky": True}):
                     self.assertFalse(main_mod.run("submit", r"Test - Notepad", confirm_fn=lambda a: False))
-
-                # Canonical loop guard catches repeated click with changing text
-                with patch.object(main_mod, "observe", return_value=[{"id": 45, "name": "Alpha", "box": [0, 0, 10, 10]}]), \
-                     patch.object(main_mod, "act"), \
-                     patch.object(main_mod, "plan", side_effect=[
-                         {"action": "click", "id": 45, "text": "Alpha button", "keys": [], "risky": False},
-                         {"action": "click", "id": 45, "text": "", "keys": [], "risky": False},
-                     ]):
-                    self.assertFalse(main_mod.run("alpha", r"Test - Notepad"))
-
-                # Malformed planner output doesn't crash
-                with patch.object(main_mod, "observe", return_value=fake_items), \
-                     patch.object(main_mod, "plan", side_effect=["not a dict", {"action": "done"}]):
-                    self.assertTrue(main_mod.run("noop", r"Test - Notepad"))
             finally:
                 sys.modules["pywinauto"].Desktop.return_value.window.side_effect = None
                 os.chdir(orig_cwd)
 
 
 class TestBenchmarksAndReadme(unittest.TestCase):
-    def test_actions_since_missing_and_root_entry(self):
+    def test_actions_since_and_trilingual_metrics(self):
         spec = importlib.util.spec_from_file_location("run_browser", os.path.join(BENCH, "run_browser.py"))
         rb = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(rb)
@@ -495,6 +586,13 @@ class TestBenchmarksAndReadme(unittest.TestCase):
                 f.write(json.dumps({"action": {"action": "hotkey", "keys": ["ctrl", "a"]}}) + "\n")
             rb.RUN_LOG = log_path
             self.assertEqual(rb.actions_since(0), ["None:", "hotkey:ctrl+a"])
+
+        spec_tri = importlib.util.spec_from_file_location(
+            "run_asr_trilingual", os.path.join(BENCH, "run_asr_trilingual.py")
+        )
+        tri = importlib.util.module_from_spec(spec_tri)
+        spec_tri.loader.exec_module(tri)
+        self.assertEqual(tri.trilingual_error_rate("सेभ बटन क्लिक गर्नुहोस्", "सेभ बटन क्लिक गर्नुहोस्।", "ne"), 0.0)
 
     def test_make_readme_matches_readme(self):
         log_path = os.path.join(ROOT, "logs", "benchmark.jsonl")

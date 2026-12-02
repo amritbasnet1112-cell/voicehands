@@ -3,6 +3,7 @@ import pyautogui
 import ollama
 from PIL import ImageGrab, Image
 from pywinauto import Desktop
+import som
 
 VLM = os.environ.get("VH_VLM", "qwen2.5vl:7b")
 IN_W = 1176        # vision input width that gave exact coordinates in my checks
@@ -116,8 +117,9 @@ def _vision_point(img, desc):
             return (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, text
     return None, None, text
 
-def click(title_re, desc):
-    """Hybrid-safe click. Returns (ok, note)."""
+def click(title_re, desc, mode=None):
+    """Click target described by desc using mode ('hybrid-safe', 'hybrid-som', 'som', 'vision', 'uia')."""
+    mode = (mode or os.environ.get("VH_GROUND_MODE", "hybrid-safe")).lower()
     win = _window(title_re)
     if hasattr(win, "is_minimized") and win.is_minimized():
         win.restore()
@@ -129,22 +131,48 @@ def click(title_re, desc):
         return False, "window:not-visible"
 
     top_frac = TOP_FRAC if _is_browser_title(win.window_text()) else 0.0
-    hit = _uia_match(win, desc, box, top_frac=top_frac)
     note = ""
-    if hit and hit[3] == 1:
-        name, cx, cy, _ = hit
-        if not _active_ok(title_re):
-            return False, "uia:wrong-window"
-        pyautogui.click(cx, cy)
-        time.sleep(1.0)
-        return True, f"uia:{name}@({cx},{cy})"
-    if hit:
-        note = f"ambiguous:{hit[0]}x{hit[3]}->"
+
+    if mode in ("uia", "hybrid-safe", "hybrid-som"):
+        hit = _uia_match(win, desc, box, top_frac=top_frac)
+        if hit and (hit[3] == 1 or mode == "uia"):
+            name, cx, cy, _ = hit
+            if not _active_ok(title_re):
+                return False, "uia:wrong-window"
+            pyautogui.click(cx, cy)
+            time.sleep(1.0)
+            return True, f"uia:{name}@({cx},{cy})"
+        if mode == "uia":
+            return False, "uia:no-match"
+        if hit:
+            note = f"ambiguous:{hit[0]}x{hit[3]}->"
 
     shot = ImageGrab.grab(bbox=box).convert("RGB")
     w0, h0 = shot.size
     if w0 <= 0 or h0 <= 0:
         return False, note + "vision:empty-capture"
+
+    if mode in ("som", "hybrid-som"):
+        regions = som.propose_regions(win, shot, box, top_frac=top_frac)
+        if regions:
+            marked = som.draw_marks(shot, regions, in_w=IN_W)
+            try:
+                mark_id, raw_som = som.ask_som(marked, desc, len(regions), vlm=VLM)
+            except Exception as e:
+                return False, note + f"som:error:{e}"
+            print("   som answer:", raw_som.replace("\n", " ")[:160])
+            if mark_id is not None:
+                x0, y0, x1, y1 = regions[mark_id - 1]
+                rx, ry = left + (x0 + x1) // 2, top + (y0 + y1) // 2
+                if not _active_ok(title_re):
+                    return False, note + "som:wrong-window"
+                pyautogui.click(int(rx), int(ry))
+                time.sleep(1.0)
+                return True, note + f"som:#{mark_id}@({rx},{ry})"
+            note += "som:miss->"
+        else:
+            note += "som:no-regions->"
+
     H = max(28, round(h0 * IN_W / w0 / 28) * 28)
     img = shot.resize((IN_W, H), Image.LANCZOS)
     try:
